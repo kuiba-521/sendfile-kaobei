@@ -1,0 +1,281 @@
+1.传统文件拷贝
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <fcntl.h>//open函数   O_CREAT   文件控制等
+#include <unistd.h>//close
+#include <sys/stat.h>//stat结构体和fstat函数（获取文件信息）
+#include <string.h>
+#include <time.h>//clock函数（统计耗时）
+
+#define BUFFER_SIZE 8192  
+
+// 传统文件拷贝子函数，传参，并且使用read和write
+void traditional_copy(const char *src, const char *dst)
+{
+    int src_fd, dst_fd;
+    char buffer[BUFFER_SIZE];
+    ssize_t bytes_read, bytes_written;
+    
+    printf("=== 传统文件拷贝 ===\n");
+    
+    // 打开源文件
+    src_fd = open(src, O_RDONLY);
+    if (src_fd == -1) 
+    {
+        perror("打开源文件失败");
+        return;
+    }
+    
+    // 创建目标文件（如果存在则清空）
+    dst_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dst_fd == -1)
+    {
+        perror("创建目标文件失败");
+        close(src_fd);
+        return;
+    }
+    
+    printf("开始拷贝 %s -> %s\n", src, dst);
+    
+    // 拷贝过程：read -> 用户缓冲区 -> write
+    //循环直到读完
+    while ((bytes_read = read(src_fd, buffer, BUFFER_SIZE)) > 0) 
+    {
+        bytes_written = write(dst_fd, buffer, bytes_read);
+        if (bytes_written != bytes_read)
+        {
+            perror("写入失败");
+            break;
+        }
+    }
+    
+    if (bytes_read == -1)
+    {
+        perror("读取失败");
+    }
+    
+    close(src_fd);
+    close(dst_fd);
+    printf("拷贝完成\n");
+}
+
+
+
+int main() 
+{
+    const char *source = "test_source.txt";
+    const char *destination = "test_destination.txt";
+    // 创建测试文件
+    printf("创建测试文件\n");
+    FILE *test_file = fopen(source, "w");
+    if (test_file)
+    {
+        // 写入1MB测试数据
+        for (int i = 0; i < 1024 * 1024; i++) 
+        {
+            fputc('A' + (i % 26), test_file);
+        }
+        fclose(test_file);
+        printf("测试文件创建完成：%s (1MB)\n", source);
+    }
+    
+    // 测试传统拷贝
+    clock_t start = clock();
+    traditional_copy(source, destination);
+    clock_t end = clock();
+    
+    double time_used = ((double)(end - start)) / CLOCKS_PER_SEC;
+    printf("传统拷贝耗时: %.6f 秒\n", time_used);
+  
+    // 清理
+    remove(source);
+    remove(destination);
+    
+    return 0;
+}
+
+
+编译运行：
+gcc -o traditional_copy traditional_copy.c
+./traditional_copy
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+2. 
+sendfile 函数：
+#include <sys/sendfile.h>
+ssize_t sendfile(int out_fd, int in_fd, off_t *offset, size_t count);
+参数说明：
+· out_fd：输出文件描述符
+· in_fd：（源文件）输入文件描述符
+· offset：输入文件的偏移量指针（从哪里开始读），NULL表示从当前位置开始
+· count：要拷贝的字节数
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+3.简单的 sendfile 拷贝
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/sendfile.h>
+#include <sys/stat.h>
+#include <time.h>
+
+// 使用sendfile拷贝文件
+void sendfile_copy(const char *src, const char *dst)
+{
+    int src_fd, dst_fd;
+    struct stat stat_buf;//数据容器
+    off_t offset = 0;//偏移量（从哪个位置开始拷贝）
+    ssize_t result;
+
+
+    /*struct stat
+    {
+    off_t st_size;  // 文件大小（单位：字节）
+    mode_t st_mode; // 文件权限（比如0644）
+    time_t st_mtime;// 文件最后修改时间
+    };
+    */
+
+    
+    printf("=== sendfile文件拷贝 ===\n");
+    
+    // 打开源文件
+    src_fd = open(src, O_RDONLY);
+    if (src_fd == -1)
+    {
+        perror("打开源文件失败");
+        return;
+    }
+    
+    // 获取源文件信息（主要是文件大小）
+    //函数原型： int fstat(int fd, struct stat *buf); 作用：通过文件描述符 fd ，获取对应文件的信息，存入 buf 指向的 struct stat 结构体，返回值：成功返回0，失败返回-1（比如文件不存在）。
+
+    if (fstat(src_fd, &stat_buf) == -1) 
+    {
+        perror("获取文件信息失败");
+        close(src_fd);
+        return;
+    }
+    
+    // 创建目标文件
+    dst_fd = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (dst_fd == -1)
+    {
+        perror("创建目标文件失败");
+        close(src_fd);
+        return;
+    }
+    
+    printf("开始sendfile拷贝 %s -> %s\n", src, dst);
+    printf("文件大小: %ld 字节\n", stat_buf.st_size);
+    
+    // 使用sendfile进行零拷贝传输
+    result = sendfile(dst_fd, src_fd, &offset, stat_buf.st_size);
+    
+    if (result == -1)
+    {
+        perror("sendfile失败");
+    } 
+    else
+    {
+        printf("sendfile成功传输: %zd 字节\n", result);
+    }
+    
+    close(src_fd);
+    close(dst_fd);
+}
+
+
+
+
+
+int main() 
+{
+    const char *source = "test_source.txt";
+    const char *destination = "test_destination.txt";
+    
+    // 创建测试文件
+    //fputc 函数：C 语言标准库中用于向文件/流写入单个字符的函数(头文件  <stdio.h> ),成功后文件指针会自动后移一位。
+   /* int fputc(int c, FILE *stream);
+    -  c ：要写入的字符（虽声明为  int ，实际存的是  char  的 ASCII 码，如  'A'  或 65）；
+    -  stream ：目标文件流（如  fopen  打开的文件指针、 stdout  标准输出）；
+    - 返回值：成功返回写入的字符（以  int  形式），失败返回  EOF （需结合  ferror  查错）。
+   */
+
+    printf("创建测试文件\n");
+    FILE *test_file = fopen(source, "w");
+    if (test_file) 
+    {
+        // 写入1MB测试数据
+        for (int i = 0; i < 1024 * 1024; i++)
+        {
+            fputc('A' + (i % 26), test_file);//A到Z循环写入
+        }
+        fclose(test_file);
+        printf("测试文件创建完成：%s (1MB)\n", source);
+    }
+    
+    // 测试sendfile拷贝
+    clock_t start = clock();//记录开始时间（开始的时钟周期数）
+    sendfile_copy(source, destination);
+    clock_t end = clock();//记录结束时间（结束的时钟周期数）
+    
+    double time_used = ((double)(end - start)) / CLOCKS_PER_SEC;   // 时钟周期数的差值/每秒的时钟周期数=秒数
+    printf("sendfile拷贝耗时: %.6f 秒\n", time_used);
+    
+    // 验证拷贝结果
+    printf("验证拷贝结果.....................\n");
+    struct stat src_stat, dst_stat;
+    
+    stat(source, &src_stat);
+    stat(destination, &dst_stat);
+    //fstat通过文件描述符 fd 获取文件信息， stat 通过文件路径获取；
+    if (src_stat.st_size == dst_stat.st_size)
+    {
+        printf(" 拷贝验证成功：文件大小一致\n");
+    } else
+    {
+        printf(" 拷贝验证失败：文件大小不一致\n");
+    }
+    
+    // 清理
+    remove(source);
+    remove(destination);
+    
+    return 0;
+}
+
+
+编译运行：
+gcc -o simple_sendfile simple_sendfile.c
+./simple_sendfile
+
+
